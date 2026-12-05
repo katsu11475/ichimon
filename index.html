@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>理論 一問一答</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+:root{--bg:#f5f6f4;--card:#fff;--fg:#1c2321;--sub:#66706c;--line:#dde1de;--ac:#1f6f5c;--ok:#1f7a45;--ng:#b3382f}
+@media (prefers-color-scheme:dark){:root{--bg:#131715;--card:#1d2321;--fg:#e8ecea;--sub:#9aa5a0;--line:#323a36;--ac:#4fb69b;--ok:#5cc488;--ng:#ee7d72}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.75 system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px 16px 180px}
+h1{font-size:20px;margin:4px 0 12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sub{color:var(--sub);font-size:13px}
+.big{font-size:40px;font-weight:700;color:var(--ac);line-height:1.2}
+button,select,.file{font:inherit;min-height:52px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--fg);padding:8px 12px;width:100%}
+button.main{background:var(--ac);border-color:var(--ac);color:var(--bg);font-weight:700}
+button:disabled{opacity:.45}
+.stack>*{margin-bottom:10px}
+.bar{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 16px 20px}
+.bar>div{max-width:528px;margin:0 auto;display:flex;gap:10px}
+.ox{font-size:30px;min-height:72px}
+.chips{display:flex;gap:8px}.chips button{padding:6px 0;line-height:1.35;color:var(--sub)}.chips button[aria-pressed=true]{border:2px solid var(--ac);color:var(--ac);font-weight:700}
+.chips small{display:block;font-weight:400;font-size:12px}
+.ok{color:var(--ok)}.ng{color:var(--ng)}
+input[type=file]{width:100%;font:inherit}
+</style>
+</head>
+<body>
+<main id="app"><p class="sub">読み込み中…</p></main>
+<div class="bar" id="bar" hidden><div></div></div>
+<script>
+const STEPS=[1,3,7,14,30,60], NEW_PER_SESSION=20;
+const $app=document.getElementById('app'), $bar=document.getElementById('bar');
+const RANKS=['A','B','C','D'];
+let picked=[...RANKS];
+let cards=[], prog={}, chapter='all', queue=[], done=0, wrong=0, docRef=null, saving=false, dirty=false, syncNote='';
+
+const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}}};
+function today(offset=0){const d=new Date();d.setDate(d.getDate()+offset);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+
+function parseTSV(text){
+  text=text.replace(/^﻿/,'').replace(/\r\n?/g,'\n');
+  let i=0;
+  while(text[i]==='#'||text.startsWith('\\#',i)){const n=text.indexOf('\n',i);if(n<0)return[];i=n+1}
+  const rows=[];let row=[],f='',q=false;
+  for(;i<text.length;i++){
+    const c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else f+=c}
+    else if(c==='"'&&f==='')q=true;
+    else if(c==='\t'){row.push(f);f=''}
+    else if(c==='\n'){row.push(f);rows.push(row);row=[];f=''}
+    else f+=c;
+  }
+  if(f||row.length){row.push(f);rows.push(row)}
+  return rows.filter(r=>r.length>=2&&r[0].trim()).map(r=>{
+    const raw=(r[2]||'').trim(), rk=(raw.match(/\s*重要度([ABCD])$/)||[])[1]||'', tag=raw.replace(/\s*重要度[ABCD]$/,''), back=r[1].trim(), m=tag.match(/第\s*(\d+)\s*章/);
+    const ans=/^[○〇◯]/.test(back)?'○':/^[×✕]/.test(back)?'×':null;
+    return{id:(tag||r[0].slice(0,40)).replace(/[.\/]/g,'_'),q:r[0].trim(),a:back.replace(/\s*(【解説】|【根拠】)/g,'\n\n$1'),ans,tag,ch:m?+m[1]:0,rank:rk};
+  });
+}
+
+// 同じ問番号の枝問は問題文で区別する
+function prepare(list){
+  const base=c=>(c.tag||c.q.slice(0,40)).replace(/[.\/]/g,'_'), n={};
+  list.forEach(c=>n[base(c)]=(n[base(c)]||0)+1);
+  list.forEach(c=>{
+    let h=0;for(const x of c.q)h=(h*31+x.codePointAt(0))>>>0;
+    c.id=n[base(c)]>1?base(c)+'#'+h.toString(36):base(c);
+    const m=c.tag.match(/第\s*(\d+)\s*章\s*問\s*(\d+)/);
+    c.rank=c.rank||'';
+  });
+  return list;
+}
+const inChapter=()=>cards.filter(c=>chapter==='all'||c.ch===+chapter);
+const inScope=()=>inChapter().filter(c=>!c.rank||picked.includes(c.rank));
+function rankChips(){
+  const w=el('div','chips');
+  RANKS.forEach(r=>{
+    const all=inChapter().filter(c=>c.rank===r), d=all.filter(c=>prog[c.id]&&prog[c.id].due<=today()).length;
+    const b=btn(r,()=>{
+      const next=picked.includes(r)?picked.filter(x=>x!==r):[...picked,r];
+      if(!next.length)return;picked=next;ls.set('ranks',picked);const y=scrollY;home();scrollTo(0,y);
+    });
+    b.setAttribute('aria-pressed',picked.includes(r));
+    b.append(el('small',null,'復習'+d+'／全'+all.length));w.append(b);
+  });
+  return w;
+}
+const dueCards=()=>inScope().filter(c=>prog[c.id]&&prog[c.id].due<=today());
+const newCards=()=>inScope().filter(c=>!prog[c.id]);
+
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function btn(label,fn,cls){const b=el('button',cls,label);b.onclick=fn;return b}
+function setBar(...b){$bar.hidden=!b.length;$bar.firstElementChild.replaceChildren(...b)}
+
+function filePicker(){
+  const wrap=el('div','card'), inp=el('input');inp.type='file';
+  const msg=el('div','sub','「重要度付き」のTSVファイルを選んでください。');
+  inp.onchange=async()=>{
+    const f=inp.files[0];if(!f)return;
+    const list=parseTSV(await f.text());
+    if(!list.length){msg.textContent='問題を読み取れませんでした。TSVファイルを選んでください。';return}
+    cards=prepare(list);chapter='all';
+    if(!ls.set('cards',cards))syncNote='この端末に問題を保存できないため、次回もファイルの選択が必要です。';
+    home();
+  };
+  wrap.append(msg,inp);return wrap;
+}
+
+function home(){
+  setBar();scrollTo(0,0);
+  $app.replaceChildren(el('h1',null,'理論 一問一答'));
+  if(!cards.length){$app.append(filePicker(),el('p','sub','iPhoneでは、ファイル選択の「ブラウズ」からGoogle Driveを開けます。'));return}
+  const sel=el('select');sel.setAttribute('aria-label','章');
+  const o=el('option',null,'すべての章');o.value='all';sel.append(o);
+  [...new Set(cards.map(c=>c.ch))].sort((a,b)=>a-b).forEach(n=>{const x=el('option',null,n?'第'+n+'章':'章なし');x.value=n;sel.append(x)});
+  sel.value=chapter;sel.onchange=()=>{chapter=sel.value;home()};
+  const d=dueCards().length,n=newCards().length;
+  const c=el('div','card');
+  c.append(el('div','sub','今日の復習'),el('div','big',d+'問'),el('div','sub','未学習 '+n+'問 ／ 全'+inScope().length+'問'));
+  const s=el('div','stack');
+  const r=btn('復習する（'+d+'問）',()=>start(dueCards()),'main');r.disabled=!d;
+  const m=btn('新しい問題を解く（'+Math.min(n,NEW_PER_SESSION)+'問）',()=>start(newCards().slice(0,NEW_PER_SESSION)),d?'':'main');m.disabled=!n;
+  s.append(sel,el('div','sub','重要度（タップで選択・解除）'),rankChips(),r,m);
+  const det=el('details');det.append(el('summary','sub','問題ファイルを入れ直す'),filePicker());
+  const bk=el('details');bk.append(el('summary','sub','学習記録の書き出し・読み込み'));
+  const ta=el('textarea');ta.rows=5;ta.style.width='100%';ta.placeholder='ここに学習記録を貼り付け';
+  const msg=el('p','sub');
+  bk.append(ta,btn('読み込む',()=>{try{const o=JSON.parse(ta.value);if(!o||typeof o!=='object')throw 0;merge(o);ls.set('prog',prog);msg.textContent='読み込みました';ta.value=''}catch(e){msg.textContent='形式が違うため読み込めませんでした'}}),
+    btn('今の記録をコピー',async()=>{try{await navigator.clipboard.writeText(JSON.stringify(prog));msg.textContent='コピーしました'}catch(e){ta.value=JSON.stringify(prog);msg.textContent='上の枠の内容をコピーしてください'}}),msg);
+  $app.append(c,s,det,bk);
+  if(syncNote)$app.append(el('p','sub',syncNote));
+}
+
+function start(list){queue=list.slice();done=0;wrong=0;ask()}
+
+function ask(){
+  scrollTo(0,0);
+  if(!queue.length){
+    setBar(btn('ホームへ',home,'main'));
+    const c=el('div','card');c.append(el('div','big','おつかれさま'),el('div',null,done+'問クリア ／ 間違い '+wrong+'回'));
+    $app.replaceChildren(c);return;
+  }
+  const card=queue[0];
+  $app.replaceChildren(el('div','sub',card.tag+(card.rank?'　重要度'+card.rank:'')+'　残り'+queue.length+'問'),el('div','card',card.q),btn('中断する',home));
+  if(card.ans){setBar(btn('○',()=>reveal('○'),'ox'),btn('×',()=>reveal('×'),'ox'))}
+  else setBar(btn('答えを見る',()=>reveal(null),'main'));
+}
+
+function reveal(choice){
+  const card=queue[0], right=choice&&choice===card.ans;
+  const box=el('div','card');
+  if(choice)box.append(el('div','big '+(right?'ok':'ng'),right?'正解':'不正解'));
+  box.append(el('div',null,card.a));
+  $app.lastChild.before(box);
+  if(!choice)setBar(btn('できなかった',()=>grade(false)),btn('できた',()=>grade(true),'main'));
+  else if(right)setBar(btn('あいまい',()=>grade(false)),btn('次へ',()=>grade(true),'main'));
+  else setBar(btn('次へ',()=>grade(false),'main'));
+  box.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function grade(ok){
+  const card=queue.shift(), p=prog[card.id]||{step:0};
+  if(ok){
+    // a card missed earlier today restarts from the shortest interval
+    const step=Math.min(p.step,STEPS.length-1);
+    prog[card.id]={step:step+1,due:today(STEPS[step]),at:Date.now()};done++;
+  }else{
+    prog[card.id]={step:0,due:today(),at:Date.now()};wrong++;queue.push(card);
+  }
+  save();ask();
+}
+
+function merge(other){for(const k in other||{}){if(!prog[k]||(other[k].at||0)>(prog[k].at||0))prog[k]=other[k]}}
+
+async function save(){
+  ls.set('prog',prog);
+  if(!docRef)return;
+  dirty=true;if(saving)return;saving=true;
+  while(dirty){
+    dirty=false;
+    try{await docRef.set({json:JSON.stringify(prog)});syncNote=''}
+    catch(e){syncNote='学習記録をオンラインに保存できませんでした。この端末には残しています。'}
+  }
+  saving=false;
+}
+
+async function init(){
+  cards=prepare(ls.get('cards')||[]);
+  picked=(ls.get('ranks')||picked).filter(r=>RANKS.includes(r));if(!picked.length)picked=[...RANKS];
+  merge(ls.get('prog'));
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+  home();
+}
+init();
+</script>
+</body>
+</html>
