@@ -142,23 +142,26 @@ function home(){
   const bk=el('details');bk.append(el('summary','sub','学習記録の書き出し・読み込み'));
   const ta=el('textarea');ta.rows=5;ta.style.width='100%';ta.placeholder='ここに学習記録を貼り付け';
   const msg=el('p','sub');
-  bk.append(ta,btn('読み込む',()=>{try{const o=JSON.parse(ta.value);if(!o||typeof o!=='object')throw 0;merge(o);ls.set('prog',prog);msg.textContent='読み込みました';ta.value=''}catch(e){msg.textContent='形式が違うため読み込めませんでした'}}),
+  bk.append(ta,btn('読み込む',()=>{try{const o=JSON.parse(ta.value);if(!o||typeof o!=='object')throw 0;merge(o);ls.set('prog',prog);sync();msg.textContent='読み込みました';ta.value=''}catch(e){msg.textContent='形式が違うため読み込めませんでした'}}),
     btn('今の記録をコピー',async()=>{try{await navigator.clipboard.writeText(JSON.stringify(prog));msg.textContent='コピーしました'}catch(e){ta.value=JSON.stringify(prog);msg.textContent='上の枠の内容をコピーしてください'}}),msg);
-  $app.append(c,s,det,bk);
+  $app.append(c,s,det,bk,syncPanel());
+  const sp=el('p','sub');sp.id='sync';$app.append(sp);showSync();
   if(syncNote)$app.append(el('p','sub',syncNote));
 }
 
 function start(list){queue=list.slice();done=0;wrong=0;ask()}
+function leave(){home();sync()}
 
 function ask(){
   scrollTo(0,0);
   if(!queue.length){
+    sync();
     setBar(btn('ホームへ',home,'main'));
     const c=el('div','card');c.append(el('div','big','おつかれさま'),el('div',null,done+'問クリア ／ 間違い '+wrong+'回'));
     $app.replaceChildren(c);return;
   }
   const card=queue[0];
-  $app.replaceChildren(el('div','sub',card.tag+(card.rank?'　重要度'+card.rank:'')+'　残り'+queue.length+'問'),el('div','card',card.q),btn('中断する',home));
+  $app.replaceChildren(el('div','sub',card.tag+(card.rank?'　重要度'+card.rank:'')+'　残り'+queue.length+'問'),el('div','card',card.q),btn('中断する',leave));
   if(card.ans){setBar(btn('○',()=>reveal('○'),'ox'),btn('×',()=>reveal('×'),'ox'))}
   else setBar(btn('答えを見る',()=>reveal(null),'main'));
 }
@@ -187,10 +190,61 @@ function grade(ok){
   save();ask();
 }
 
-function merge(other){for(const k in other||{}){if(!prog[k]||(other[k].at||0)>(prog[k].at||0))prog[k]=other[k]}}
+function merge(other){let n=0;for(const k in other||{}){if(!prog[k]||(other[k].at||0)>(prog[k].at||0)){prog[k]=other[k];n++}}return n}
+
+// 学習記録だけを非公開リポジトリと同期する
+const REPO='https://api.github.com/repos/katsu11475/ichimon-data', FILE=REPO+'/contents/progress.json';
+let syncing=null, syncAgain=false, syncMsg='';
+const toB64=t=>btoa(Array.from(new TextEncoder().encode(t),b=>String.fromCharCode(b)).join(''));
+const fromB64=t=>new TextDecoder().decode(Uint8Array.from(atob(t.replace(/\s/g,'')),c=>c.charCodeAt(0)));
+const same=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>b[k]&&b[k].at===a[k].at);
+function gh(url,opt={}){return fetch(url,{...opt,cache:'no-store',headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+ls.get('token')}})}
+function fail(status){
+  throw new Error(status===401?'トークンが無効か期限切れです':status===403?'権限が足りないか、回数制限中です':status===404?'ichimon-dataが見つからないか、権限がありません':'エラー '+status);
+}
+async function syncOnce(){
+  const repo=await gh(REPO);if(!repo.ok)fail(repo.status);
+  if(!(await repo.json()).private)throw new Error('ichimon-dataが公開設定です。非公開にしてください');
+  for(let i=0;i<3;i++){
+    const res=await gh(FILE);let remote={},sha;
+    if(res.ok){const j=await res.json();sha=j.sha;remote=JSON.parse(fromB64(j.content))}
+    else if(res.status!==404)fail(res.status);
+    const got=merge(remote);if(got)ls.set('prog',prog);
+    if(same(prog,remote))return got;
+    const put=await gh(FILE,{method:'PUT',body:JSON.stringify({message:'sync',content:toB64(JSON.stringify(prog)),sha})});
+    if(put.ok)return got;
+    if(put.status!==409&&put.status!==422)fail(put.status); // another device wrote first: merge again
+  }
+  throw new Error('他の端末と重なりました。もう一度試してください');
+}
+function sync(){
+  if(!ls.get('token'))return Promise.resolve();
+  if(syncing){syncAgain=true;return syncing}
+  syncMsg='同期中…';showSync();
+  syncing=(async()=>{
+    let got=0;
+    try{
+      do{syncAgain=false;got+=await syncOnce()}while(syncAgain);
+      syncMsg='同期済み '+new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
+    }catch(e){syncMsg='同期できませんでした：'+(e instanceof TypeError?'通信できません。後で再試行します':e.message)}
+    syncing=null;
+    if(got&&document.getElementById('sync'))home();else showSync();
+  })();
+  return syncing;
+}
+function showSync(){const p=document.getElementById('sync');if(p)p.textContent=ls.get('token')?syncMsg:'同期：未設定'}
+function syncPanel(){
+  const d=el('details');d.append(el('summary','sub','端末間の同期'));
+  const inp=el('input');inp.type='password';inp.autocomplete='off';inp.placeholder=ls.get('token')?'設定済み（変更する時だけ入力）':'アクセストークンを貼り付け';
+  inp.style.cssText='width:100%;min-height:48px;font:inherit;margin-bottom:8px';
+  d.append(inp,btn('保存して同期',async()=>{const t=inp.value.trim();if(t){ls.set('token',t);inp.value=''}await sync();showSync()}),
+    btn('この端末の同期を解除',()=>{ls.set('token',null);syncMsg='';home()}));
+  return d;
+}
 
 async function save(){
   ls.set('prog',prog);
+  if(syncing)syncAgain=true;
   if(!docRef)return;
   dirty=true;if(saving)return;saving=true;
   while(dirty){
@@ -208,6 +262,9 @@ async function init(){
   if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
   home();
+  sync();
+  addEventListener('online',sync);
+  document.addEventListener('visibilitychange',()=>sync());
 }
 init();
 </script>
