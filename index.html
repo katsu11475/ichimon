@@ -172,14 +172,43 @@ function reveal(choice){
   if(choice)box.append(el('div','big '+(right?'ok':'ng'),right?'正解':'不正解'));
   box.append(el('div',null,card.a));
   $app.lastChild.before(box);
-  if(!choice)setBar(btn('できなかった',()=>grade(false)),btn('できた',()=>grade(true),'main'));
-  else if(right)setBar(btn('あいまい',()=>grade(false)),btn('次へ',()=>grade(true),'main'));
-  else setBar(btn('次へ',()=>grade(false),'main'));
+  if(!choice)setBar(btn('できなかった',()=>grade(false,'不正解')),btn('できた',()=>grade(true,'正解'),'main'));
+  else if(right)setBar(btn('あいまい',()=>grade(false,'あいまい')),btn('次へ',()=>grade(true,'正解'),'main'));
+  else setBar(btn('次へ',()=>grade(false,'不正解'),'main'));
   box.scrollIntoView({behavior:'smooth',block:'start'});
 }
 
-function grade(ok){
+// 解答履歴。同期できるまで端末にためて、月ごとのファイルに追記する
+function log(card,result){
+  const d=new Date(), off=-d.getTimezoneOffset(), p=n=>String(Math.floor(Math.abs(n))).padStart(2,'0');
+  const t=new Date(d.getTime()+off*60000).toISOString().slice(0,-1)+(off<0?'-':'+')+p(off/60)+':'+p(off%60);
+  const e={t,id:card.id,問題:card.tag,章:card.ch,重要度:card.rank,結果:result};
+  if(card.id.includes('#'))e.事項=(card.q.split('事項：')[1]||card.q).slice(0,60);
+  const box=ls.get('outbox')||[];box.push(e);
+  if(!ls.set('outbox',box))syncNote='端末の空き容量が足りず、解答履歴を保存できませんでした。';
+}
+async function pushHistory(){
+  const key=e=>e.t+'|'+e.id, box=ls.get('outbox')||[];
+  for(const month of [...new Set(box.map(e=>e.t.slice(0,7)))]){
+    const mine=box.filter(e=>e.t.startsWith(month)), url=REPO+'/contents/history/'+month+'.json';
+    for(let i=0;;i++){
+      const res=await gh(url);let old=[],sha;
+      if(res.ok){const j=await res.json();sha=j.sha;old=JSON.parse(fromB64(j.content))}
+      else if(res.status!==404)fail(res.status);
+      const all=new Map([...old,...mine].map(e=>[key(e),e]));
+      const list=[...all.values()].sort((a,b)=>Date.parse(a.t)-Date.parse(b.t));
+      const put=await gh(url,{method:'PUT',body:JSON.stringify({message:'history',content:toB64('[\n'+list.map(e=>JSON.stringify(e)).join(',\n')+'\n]'),sha})});
+      if(put.ok)break;
+      if(i>=2||(put.status!==409&&put.status!==422))fail(put.status);
+    }
+    const sent=new Set(mine.map(key));
+    ls.set('outbox',(ls.get('outbox')||[]).filter(e=>!sent.has(key(e))));
+  }
+}
+
+function grade(ok,result){
   const card=queue.shift(), p=prog[card.id]||{step:0};
+  log(card,result);
   if(ok){
     // a card missed earlier today restarts from the shortest interval
     const step=Math.min(p.step,STEPS.length-1);
@@ -224,7 +253,7 @@ function sync(){
   syncing=(async()=>{
     let got=0;
     try{
-      do{syncAgain=false;got+=await syncOnce()}while(syncAgain);
+      do{syncAgain=false;got+=await syncOnce();await pushHistory()}while(syncAgain);
       syncMsg='同期済み '+new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
     }catch(e){syncMsg='同期できませんでした：'+(e instanceof TypeError?'通信できません。後で再試行します':e.message)}
     syncing=null;
