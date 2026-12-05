@@ -112,9 +112,20 @@ function filePicker(){
   wrap.append(msg,inp);return wrap;
 }
 
+async function offlineStatus(){
+  const p=el('p','sub','オフライン準備：確認中…');$app.append(p);
+  if(!('serviceWorker' in navigator)||!window.caches){p.textContent='オフライン準備：このブラウザでは使えません。Safariで開いてください。';return}
+  for(let i=0;i<20;i++){
+    if(await caches.match('index.html')){p.textContent='オフライン準備：完了';return}
+    await new Promise(r=>setTimeout(r,500));
+  }
+  p.textContent='オフライン準備：未完了。電波のある場所で開き直してください。';
+}
+
 function home(){
   setBar();scrollTo(0,0);
   $app.replaceChildren(el('h1',null,'理論 一問一答'));
+  queueMicrotask(offlineStatus);
   if(!cards.length){$app.append(filePicker(),el('p','sub','iPhoneでは、ファイル選択の「ブラウズ」からGoogle Driveを開けます。'));return}
   const sel=el('select');sel.setAttribute('aria-label','章');
   const o=el('option',null,'すべての章');o.value='all';sel.append(o);
