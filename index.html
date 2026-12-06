@@ -24,6 +24,7 @@ button:disabled{opacity:.45}
 .bar{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:10px 16px 20px}
 .bar>div{max-width:528px;margin:0 auto;display:flex;gap:10px}
 .ox{font-size:30px;min-height:72px}
+.guess{font-size:14px;line-height:1.3;flex:1.3}
 .chips{display:flex;gap:8px}.chips button{padding:6px 0;line-height:1.35;color:var(--sub)}.chips button[aria-pressed=true]{border:2px solid var(--ac);color:var(--ac);font-weight:700}
 .chips small{display:block;font-weight:400;font-size:12px}
 .ok{color:var(--ok)}.ng{color:var(--ng)}
@@ -162,17 +163,18 @@ function ask(){
   }
   const card=queue[0];
   $app.replaceChildren(el('div','sub',card.tag+(card.rank?'　重要度'+card.rank:'')+'　残り'+queue.length+'問'),el('div','card',card.q),btn('中断する',leave));
-  if(card.ans){setBar(btn('○',()=>reveal('○'),'ox'),btn('×',()=>reveal('×'),'ox'))}
+  if(card.ans){setBar(btn('○',()=>reveal('○'),'ox'),btn('なんとなく○',()=>reveal('○',true),'ox guess'),btn('なんとなく×',()=>reveal('×',true),'ox guess'),btn('×',()=>reveal('×'),'ox'))}
   else setBar(btn('答えを見る',()=>reveal(null),'main'));
 }
 
-function reveal(choice){
-  const card=queue[0], right=choice&&choice===card.ans;
+function reveal(choice,guess){
+  const card=queue[0], right=choice&&choice===card.ans;card.guess=!!guess;
   const box=el('div','card');
-  if(choice)box.append(el('div','big '+(right?'ok':'ng'),right?'正解':'不正解'));
+  if(choice)box.append(el('div','big '+(right?'ok':'ng'),right?(guess?'正解（勘）':'正解'):'不正解'));
   box.append(el('div',null,card.a));
   $app.lastChild.before(box);
   if(!choice)setBar(btn('できなかった',()=>grade(false,'不正解')),btn('できた',()=>grade(true,'正解'),'main'));
+  else if(right&&guess)setBar(btn('次へ（あいまい扱い）',()=>grade(false,'あいまい'),'main'));
   else if(right)setBar(btn('あいまい',()=>grade(false,'あいまい')),btn('次へ',()=>grade(true,'正解'),'main'));
   else setBar(btn('次へ',()=>grade(false,'不正解'),'main'));
   box.scrollIntoView({behavior:'smooth',block:'start'});
@@ -183,6 +185,7 @@ function log(card,result){
   const d=new Date(), off=-d.getTimezoneOffset(), p=n=>String(Math.floor(Math.abs(n))).padStart(2,'0');
   const t=new Date(d.getTime()+off*60000).toISOString().slice(0,-1)+(off<0?'-':'+')+p(off/60)+':'+p(off%60);
   const e={t,id:card.id,問題:card.tag,章:card.ch,重要度:card.rank,結果:result};
+  if(card.guess)e.勘=true;
   if(card.id.includes('#'))e.事項=(card.q.split('事項：')[1]||card.q).slice(0,60);
   const box=ls.get('outbox')||[];box.push(e);
   if(!ls.set('outbox',box))syncNote='端末の空き容量が足りず、解答履歴を保存できませんでした。';
